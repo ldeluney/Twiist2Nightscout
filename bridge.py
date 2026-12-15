@@ -50,7 +50,7 @@ class Tidepool:
             try:
                 return http("GET", url, {"X-Tidepool-Session-Token": self.token})[1] or []
             except urllib.error.HTTPError as e:
-                if e.code == 401 and attempt == 1:
+                if e.code in (401, 403) and attempt == 1:
                     self.token = None  # session expired: re-login once
                     continue
                 raise
