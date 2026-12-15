@@ -78,7 +78,7 @@ class Eversense:
             try:
                 return bridge.http("GET", url, {"Authorization": f"Bearer {self.token}"})[1]
             except urllib.error.HTTPError as e:
-                if e.code == 401 and attempt == 1:
+                if e.code in (401, 403) and attempt == 1:
                     self.token = None
                     continue
                 raise
