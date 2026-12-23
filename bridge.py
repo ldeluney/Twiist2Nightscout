@@ -2,6 +2,8 @@
 import base64, hashlib, json, logging, os, sys, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
 
+BACKFILL_INTERVAL_HOURS = float(os.getenv("BACKFILL_INTERVAL_HOURS", "6"))
+
 log = logging.getLogger("ttn")
 MGDL_PER_MMOL = 18.01559
 DEVICE = "twiist-tidepool-bridge"
@@ -164,16 +166,52 @@ def sync_once(tp, ns, state, backfill_hours=24):
     now = datetime.now(timezone.utc)
     default = iso(now - timedelta(hours=backfill_hours))
     last = {t: state.get(t, default) for t in ("cbg", "bolus", "food", "basal")}
-    start = min(parse_time(v) for v in last.values())
+
+    last_backfill = state.get("last_backfill")
+    backfill_due = (
+        last_backfill is None
+        or now - parse_time(last_backfill)
+        >= timedelta(hours=BACKFILL_INTERVAL_HOURS)
+    )
+
+    start = (
+        now - timedelta(hours=backfill_hours)
+        if backfill_due
+        else min(parse_time(v) for v in last.values())
+    )
+
     records = tp.fetch(list(last), start)
-    by_type = {t: [r for r in records if r.get("type") == t and r["time"] > last[t]] for t in last}
+    by_type = {
+        t: [
+            r for r in records
+            if r.get("type") == t
+            and (
+                parse_time(r["time"]) >= start
+                if backfill_due
+                else r["time"] > last[t]
+            )
+        ]
+        for t in last
+    }
+
     ns.post_entries(map_cbg(by_type["cbg"]))
-    ns.post_treatments(map_bolus(by_type["bolus"]) + map_food(by_type["food"]) + map_basal(by_type["basal"]))
+    ns.post_treatments(
+        map_bolus(by_type["bolus"])
+        + map_food(by_type["food"])
+        + map_basal(by_type["basal"])
+    )
+
     for t, rs in by_type.items():
         if rs:
-            state[t] = max(r["time"] for r in rs)
-    log.info("Uploaded %s", {t: len(r) for t, r in by_type.items()})
+            state[t] = max(rs, key=lambda r: parse_time(r["time"]))["time"]
+
+    if backfill_due:
+        state["last_backfill"] = iso(now)
+
+    log.info("Uploaded %s (backfill=%s)",
+             {t: len(r) for t, r in by_type.items()}, backfill_due)
     return state
+
 
 
 def main():
